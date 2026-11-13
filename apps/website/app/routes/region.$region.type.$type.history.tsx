@@ -4,7 +4,7 @@ import { Graph } from "@app/priceHistory"
 import { LoaderFunctionArgs } from "@remix-run/node"
 import { json, useFetcher, useLoaderData, useRouteError } from "@remix-run/react"
 import { useEffect, useRef } from "react"
-import type { loader as dayMetricLoader } from "./resource.day-metric";
+import type { clientLoader as dayMetricLoader } from "./resource.day-metric";
 
 export async function loader({ params }: LoaderFunctionArgs) {
   if(!params.type || !params.region) {
@@ -32,30 +32,43 @@ export async function loader({ params }: LoaderFunctionArgs) {
 export default function PriceHistory() {
   const { typeId, regionId } = useLoaderData<typeof loader>()
   const dayMetricsFetcher = useFetcher<typeof dayMetricLoader>()
+  const dayMetrics = dayMetricsFetcher.state == "idle" ? dayMetricsFetcher.data : undefined
 
-  useEffect(() => {
+  const loadDayMetrics = () => {
     dayMetricsFetcher.load(`/resource/day-metric?type=${typeId}&region=${regionId}`)
-  }, [typeId, regionId])
+  }
 
-  if (dayMetricsFetcher.state == "idle" && dayMetricsFetcher.data) {
-    if (dayMetricsFetcher.data.length < 2) {
-      return (
-        <div className="price-history__fallback">
-          <p>No history data available</p>
-        </div>
-      );
-    } else {
-      return (
-        <GraphComponent dayMetrics={dayMetricsFetcher.data} />
-      );
-    }
-  } else {
+  useEffect(loadDayMetrics, [typeId, regionId])
+
+  if (dayMetrics === undefined) {
     return (
       <div className="price-history__fallback">
         <p>Loading...</p>
       </div>
     );
   }
+
+  if (!dayMetrics.ok) {
+    return (
+      <div className="error-message">
+        <h1 className="error-message__title">Error</h1>
+        <p className="error-message__message">{dayMetrics.error}</p>
+        <button className="error-message__button button button--accent button--corner-right" onClick={loadDayMetrics}>Retry</button>
+      </div>
+    );
+  }
+
+  if (dayMetrics.metrics.length < 2) {
+    return (
+      <div className="price-history__fallback">
+        <p>No history data available</p>
+      </div>
+    );
+  }
+
+  return (
+    <GraphComponent dayMetrics={dayMetrics.metrics} />
+  );
 }
 
 interface GraphComponentProps {

@@ -147,7 +147,6 @@ class EsiStore {
   async getPreviewMetrics(typeId: number, regionId: number): Promise<PreviewMetric[]> {
     return unixSocketFetch(socketPath, `/preview-metric?region=${regionId}&type=${typeId}`)
       .then(res => JSON.parse(res))
-      .catch(() => [])
   }
   
 }

@@ -32,6 +32,7 @@
   &--accent {
     background-color: $accent-2;
     border-color: $accent-0;
+    color: $alert;
 
     &:hover, &:focus {
       background-color: lighten($accent-2, 4);
@@ -45,6 +46,9 @@
 
     &.button--primary {
       @include sharp-border-radius-right(1px, 10px, $primary-0);
+    }
+    &.button--accent {
+      @include sharp-border-radius-right(1px, 10px, $accent-0);
     }
   }
   &--corner-left {

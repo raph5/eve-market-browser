@@ -15,7 +15,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Tab, TabsRoot } from "@components/tabs";
 import { Select } from "@components/select";
 import { usePath } from "@app/hooks/usePath";
-import type { loader as previewMetricLoader } from "./resource.preview-metric";
+import type { clientLoader as previewMetricLoader } from "./resource.preview-metric";
 import targetIcon from "@assets/target.png"
 import infoIcon from "@assets/info-transparent.png"
 import showInfoIcon from "@assets/info.png"
@@ -89,6 +89,7 @@ export default function Type() {
   const loaderData = useLoaderData<typeof loader>()
   const { typeId, regionId, blueprints } = loaderData
   const previewMetricsFetcher = useFetcher<typeof previewMetricLoader>()
+  const previewMetrics = previewMetricsFetcher.state == "idle" ? previewMetricsFetcher.data : undefined
 
   const quickbar = useContext(QuickbarContext)
   const marketTree = useContext(MarketTreeContext)
@@ -180,9 +181,11 @@ export default function Type() {
             value={regionId.toString()}
             onValueChange={(regionId) => navigate(path.setRegionId(regionId))} />
         </div>
-        {previewMetricsFetcher.state == "idle" && previewMetricsFetcher.data
-          ? <PreviewMetrics metrics={previewMetricsFetcher.data} />
-          : <div className="item-header__metrics"><span className="item-header__metrics-error">Loading...</span></div>}
+        {previewMetrics === undefined
+          ? <div className="item-header__metrics"><span className="item-header__metrics-error">Loading...</span></div>
+          : previewMetrics.ok
+            ? <PreviewMetrics metrics={previewMetrics.metrics} />
+            : <div className="item-header__metrics"><span className="item-header__metrics-error">Metrics unavailable ({previewMetrics.error})</span></div>}
       </div>
       <div className="item-body">
         <div className="tabs item-body__tabs">
