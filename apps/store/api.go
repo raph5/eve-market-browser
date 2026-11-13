@@ -291,17 +291,36 @@ func createPreviewMetricHandler(ctx context.Context) http.HandlerFunc {
 			})
 		}
 
-		todayComplition := getDayComplition(now)
+		// Tick metrics are only written to the db once their hour is over, so
+		// today's ticks cover the day up to the last flush, not up to now.
+		coveredUntil := getHour(now)
+		tickValidity, err := dbGetTimeRecord(timeoutCtx, "TickMetricValidity")
+		if err == nil {
+			coveredUntil = tickValidity
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("Internal server error: dbGetTimeRecord: %v", err)
+			http.Error(w, "Internal server error", 500)
+			return
+		}
+		if coveredUntil.After(now) {
+			coveredUntil = now
+		}
+		todayComplition := getDayComplition(today, coveredUntil)
 		tickMetricsOfToday := getTickMetricsForDate(tickMetrics, today)
 		tradingVolume = computeTradingVolume(tickMetricsOfToday)
 		buyVolume, sellVolume, buyPrice, sellPrice = computeBuySellVolumeAndBuySellPrice(tickMetricsOfToday)
+		if todayComplition > 0 {
+			buyVolume = uint64(float64(buyVolume) / todayComplition)
+			sellVolume = uint64(float64(sellVolume) / todayComplition)
+			tradingVolume = tradingVolume / todayComplition
+		}
 		previewMetrics = append(previewMetrics, previewMetric{
 			Date:        uint64(today.Unix()),
-			BuyVolume:   uint64(float64(buyVolume) / todayComplition),
-			SellVolume:  uint64(float64(sellVolume) / todayComplition),
+			BuyVolume:   buyVolume,
+			SellVolume:  sellVolume,
 			BuyAverage:  buyPrice,
 			SellAverage: sellPrice,
-			TradeVolume: tradingVolume / todayComplition,
+			TradeVolume: tradingVolume,
 		})
 
 		// remove zeros
@@ -532,10 +551,12 @@ func getTickMetricsForDate(tickMetrics []dbTickMetric, date time.Time) []dbTickM
 	return tickMetricsOfTheDay
 }
 
-func getDayComplition(now time.Time) float64 {
-	nowMinusElevenHours := now.Add(-11 * time.Hour)
-	durationSinceEleven := nowMinusElevenHours.Sub(getToday(nowMinusElevenHours))
-	return float64(durationSinceEleven.Seconds()) / (60 * 60 * 24)
+// getDayComplition returns the fraction of the market day marketDay that is
+// covered by data available up to coveredUntil, clamped to [0, 1].
+func getDayComplition(marketDay time.Time, coveredUntil time.Time) float64 {
+	dayStart := marketDay.Add(11 * time.Hour)
+	complition := coveredUntil.Sub(dayStart).Seconds() / (60 * 60 * 24)
+	return min(max(complition, 0), 1)
 }
 
 func getBuySellOrderTickCount(

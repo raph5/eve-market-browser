@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	emd "github.com/raph5/eve-market-dump"
 )
 
@@ -15,7 +17,11 @@ type market struct {
 	isBuyOrder bool
 }
 
-func updateTickMeitrcMap(tickMetricMap map[market]metric, oldOrders []emd.Order, newOrders []emd.Order) {
+// newOrdersTime must be a time at which every order of newOrders had been
+// fetched (i.e. the end of the download). It is used to tell apart orders that
+// vanished because they expired from orders that vanished because they were
+// completed.
+func updateTickMeitrcMap(tickMetricMap map[market]metric, oldOrders []emd.Order, newOrders []emd.Order, newOrdersTime time.Time) {
 	type orderFingerPrint struct {
 		orderId     uint64
 		locationId  uint64
@@ -64,7 +70,7 @@ func updateTickMeitrcMap(tickMetricMap map[market]metric, oldOrders []emd.Order,
 			} else {
 				tickMetricMap[market] = metric{price, volume}
 			}
-		} else if !ok { // order complited
+		} else if !ok && !isOrderExpired(&o, newOrdersTime) { // order complited
 			market := market{o.TypeId, o.LocationId, o.IsBuyOrder}
 
 			tickMetric, ok := tickMetricMap[market]
@@ -79,4 +85,11 @@ func updateTickMeitrcMap(tickMetricMap map[market]metric, oldOrders []emd.Order,
 			}
 		}
 	}
+}
+
+// isOrderExpired reports whether the order reached the end of its duration
+// before t. Expired orders disappear from the market without being traded.
+func isOrderExpired(o *emd.Order, t time.Time) bool {
+	expiration := int64(o.Issued) + int64(o.Duration)*24*60*60
+	return expiration <= t.Unix()
 }

@@ -19,8 +19,9 @@ var (
 )
 
 type orderDump struct {
-	time   time.Time
-	orders []emd.Order
+	time        time.Time // time at which the download started
+	downloadEnd time.Time // time at which the download ended
+	orders      []emd.Order
 }
 
 func orderWorker(
@@ -57,6 +58,7 @@ func orderWorker(
 			log.Printf("Order Worker Error: DownloadOrderDump: %v", err)
 			continue
 		}
+		downloadEnd := time.Now()
 		err = dbReplaceOrders(ctx, orders)
 		if err != nil {
 			log.Printf("Order Worker Error: dbReplaceOrders: %v", err)
@@ -71,7 +73,7 @@ func orderWorker(
 		expiration = expiration.Add(OrderFetchingPeriod)
 		log.Printf("Order Worker: orders download end")
 
-		ordersDumpCh <- orderDump{now, orders}
+		ordersDumpCh <- orderDump{now, downloadEnd, orders}
 
 		activeMarkets := getActiveMarkets(orders)
 		err = dbSetActiveMarkets(ctx, activeMarkets, now)
@@ -134,12 +136,19 @@ func tickMetricWorker(
 			err := dbAddTickMetricMap(ctx, hour, tickMetricMap)
 			if err != nil {
 				log.Printf("TickMetric Worker Error: dbAddTickMetrics: %v", err)
+			} else {
+				// the tick metrics stored so far cover the market up to the last
+				// dump that went into the flushed map
+				err = dbSetTimeRecord(ctx, "TickMetricValidity", oldOrderDump.time)
+				if err != nil {
+					log.Printf("TickMetric Worker Error: dbSetTimeRecord: %v", err)
+				}
 			}
 			hour = newHour
 			clear(tickMetricMap)
 		}
 
-		updateTickMeitrcMap(tickMetricMap, oldOrderDump.orders, newOrderDump.orders)
+		updateTickMeitrcMap(tickMetricMap, oldOrderDump.orders, newOrderDump.orders, newOrderDump.downloadEnd)
 		oldOrderDump = newOrderDump
 	}
 }
