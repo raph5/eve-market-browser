@@ -1,9 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -55,9 +58,14 @@ func dbInit(dbPath string) (*sql.DB, *sql.DB, error) {
     VolumeRemain INTEGER,
     VolumeTotal INTEGER
   );
-  CREATE INDEX IF NOT EXISTS OrderTypeIndex ON "Order" (TypeId);
+  -- OrderTypeRegionIndex also serves "WHERE TypeId = ?" queries
   CREATE INDEX IF NOT EXISTS OrderTypeRegionIndex ON "Order" (TypeId, RegionId);
 
+  -- The metric tables are WITHOUT ROWID so that rows are stored in primary key
+  -- order: the history of a market is contiguous on disk and can be read in a
+  -- few pages instead of one page per row. This matters because the DB is far
+  -- larger than the RAM available for the page cache. The table is its own
+  -- index, so no secondary index is needed.
   CREATE TABLE IF NOT EXISTS DayMetric (
     TypeId INTEGER,
     RegionId INTEGER,
@@ -66,25 +74,21 @@ func dbInit(dbPath string) (*sql.DB, *sql.DB, error) {
     Volume INTEGER,
     Average REAL,
     Highest REAL,
-    Lowest REAL
-    -- Adding a PRIMARY KEY is good for developpement to catch bugs. But in
-    -- production this increase bd size by ~30% due to internal sqlite indexes
-    -- PRIMARY KEY (Date, TypeId, RegionId)
-  );
-  CREATE INDEX IF NOT EXISTS DayMetricTypeRegionIndex ON DayMetric (TypeId, RegionId);
+    Lowest REAL,
+    PRIMARY KEY (TypeId, RegionId, Date)
+  ) WITHOUT ROWID;
 
+  -- Time comes before LocationId so that "TypeId = ? AND Time >= ?" is a
+  -- single range scan
   CREATE TABLE IF NOT EXISTS TickMetric (
     TypeId INTEGER,
     Time INTEGER,  -- Epoch Seconds
     LocationId INTEGER,
     Average REAL,
     Volume INTEGER,
-    IsBuyOrder INTEGER
-    -- Adding a PRIMARY KEY is good for developpement to catch bugs. But in
-    -- production this increase bd size by ~30% due to internal sqlite indexes
-    -- PRIMARY KEY (Time, TypeId, LocationId)
-  );
-  CREATE INDEX IF NOT EXISTS TickMetricTypeRegionIndex ON TickMetric (TypeId, LocationId);
+    IsBuyOrder INTEGER,
+    PRIMARY KEY (TypeId, Time, LocationId, IsBuyOrder)
+  ) WITHOUT ROWID;
 
   CREATE TABLE IF NOT EXISTS Location (
     Id INTEGER PRIMARY KEY,
@@ -95,7 +99,6 @@ func dbInit(dbPath string) (*sql.DB, *sql.DB, error) {
     Name TEXT,
     Security REAL
   );
-  CREATE INDEX IF NOT EXISTS LocationIndex ON Location (Id);
   CREATE INDEX IF NOT EXISTS LocationRegionIndex ON Location (RegionId);
 
   CREATE TABLE IF NOT EXISTS ActiveMarket (
@@ -462,12 +465,13 @@ func dbIsDayMetricTableEmpty(ctx context.Context) (bool, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	var tableLength uint64
-	err := dbRead.QueryRowContext(timeoutCtx, "SELECT count(*) FROM DayMetric").Scan(&tableLength)
+	// count(*) would scan the whole table
+	var isEmpty bool
+	err := dbRead.QueryRowContext(timeoutCtx, "SELECT NOT EXISTS (SELECT 1 FROM DayMetric)").Scan(&isEmpty)
 	if err != nil {
 		return false, err
 	}
-	return tableLength == 0, nil
+	return isEmpty, nil
 }
 
 func dbAddDayMetrics(ctx context.Context, date time.Time, dayMetrics []emd.HistoryDay) error {
@@ -482,12 +486,19 @@ func dbAddDayMetrics(ctx context.Context, date time.Time, dayMetrics []emd.Histo
 	defer tx.Rollback()
 
 	dateUnix := date.Unix()
-	stmt, err := tx.PrepareContext(timeoutCtx, "INSERT INTO DayMetric VALUES (?,?,?,?,?,?,?,?)")
+	// OR REPLACE: the history worker may fetch the same date twice. A plain
+	// INSERT would fail on the primary key and the worker would retry forever.
+	stmt, err := tx.PrepareContext(timeoutCtx, "INSERT OR REPLACE INTO DayMetric VALUES (?,?,?,?,?,?,?,?)")
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
+	// Inserting in primary key order walks the b-tree once from left to right
+	// instead of jumping to a random leaf page for every row
+	slices.SortFunc(dayMetrics, func(a, b emd.HistoryDay) int {
+		return cmp.Or(cmp.Compare(a.TypeId, b.TypeId), cmp.Compare(a.RegionId, b.RegionId))
+	})
 	for _, d := range dayMetrics {
 		_, err := stmt.ExecContext(timeoutCtx, d.TypeId, d.RegionId, dateUnix, d.OrderCount, d.Volume, d.Average, d.Highest, d.Lowest)
 		if err != nil {
@@ -514,13 +525,22 @@ func dbAddTickMetricMap(ctx context.Context, _time time.Time, tickMetricMap map[
 	defer tx.Rollback()
 
 	timeUnix := _time.Unix()
-	stmt, err := tx.PrepareContext(timeoutCtx, "INSERT INTO TickMetric VALUES (?,?,?,?,?,?)")
+	stmt, err := tx.PrepareContext(timeoutCtx, "INSERT OR REPLACE INTO TickMetric VALUES (?,?,?,?,?,?)")
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
-	for m := range tickMetricMap {
+	// Inserting in primary key order walks the b-tree once from left to right
+	// instead of jumping to a random leaf page for every row
+	markets := slices.SortedFunc(maps.Keys(tickMetricMap), func(a, b market) int {
+		return cmp.Or(
+			cmp.Compare(a.typeId, b.typeId),
+			cmp.Compare(a.locationId, b.locationId),
+			compareBool(a.isBuyOrder, b.isBuyOrder),
+		)
+	})
+	for _, m := range markets {
 		_, err := stmt.ExecContext(timeoutCtx, m.typeId, timeUnix, m.locationId, tickMetricMap[m].average, tickMetricMap[m].volume, m.isBuyOrder)
 		if err != nil {
 			return err
@@ -660,4 +680,16 @@ func dbSetTimeRecord(ctx context.Context, key string, val time.Time) error {
 		return err
 	}
 	return nil
+}
+
+// compareBool orders false before true, like SQLite orders 0 before 1
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	default:
+		return 1
+	}
 }
