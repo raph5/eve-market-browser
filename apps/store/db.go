@@ -300,13 +300,22 @@ func dbGetDayMetricsLastDate(ctx context.Context) (time.Time, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
+	// The last date is kept in TimeRecord by dbAddDayMetrics, because
+	// max(Date) has to scan the whole DayMetric table (Date is the last column
+	// of the primary key). The scan is only a fallback for databases created
+	// before the record existed.
 	var dateUnix int64
-	err := dbRead.QueryRowContext(timeoutCtx, "SELECT max(Date) FROM DayMetric").Scan(&dateUnix)
+	err := dbRead.QueryRowContext(timeoutCtx, "SELECT Time FROM TimeRecord WHERE Key = ?", dayMetricLastDateKey).Scan(&dateUnix)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = dbRead.QueryRowContext(timeoutCtx, "SELECT max(Date) FROM DayMetric").Scan(&dateUnix)
+	}
 	if err != nil {
 		return time.Time{}, err
 	}
 	return time.Unix(dateUnix, 0), nil
 }
+
+const dayMetricLastDateKey = "DayMetricLastDate"
 
 func dbGetOrdersForType(ctx context.Context, typeId uint64) ([]emd.Order, error) {
 	dbRead := ctx.Value("dbRead").(*sql.DB)
@@ -504,6 +513,15 @@ func dbAddDayMetrics(ctx context.Context, date time.Time, dayMetrics []emd.Histo
 		if err != nil {
 			return err
 		}
+	}
+
+	// Read by dbGetDayMetricsLastDate. Written in the same transaction so it
+	// can't disagree with the table. max() because dates may not be added in
+	// order.
+	_, err = tx.ExecContext(timeoutCtx, `INSERT INTO TimeRecord VALUES (?,?)
+ON CONFLICT (Key) DO UPDATE SET Time = max(Time, excluded.Time)`, dayMetricLastDateKey, dateUnix)
+	if err != nil {
+		return err
 	}
 
 	err = tx.Commit()
