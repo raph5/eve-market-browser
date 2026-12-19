@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -154,6 +155,9 @@ func tickMetricWorker(
 }
 
 func historyWorker(ctx context.Context) {
+  // NOTE: It's ok to read the active markets list only once at the startup of
+  // the worker because in practice, the store get's restarted every week. That
+  // mean activeMarkets is never that much outdated
 	activeMarkets, err := dbGetActiveMarkets(ctx)
 	if err != nil {
 		log.Printf("Hisotry Worker Error: initial dbGetActiveMarkets: %v", err)
@@ -173,61 +177,28 @@ func historyWorker(ctx context.Context) {
 		}
 	}
 
-	fullDownloadNeeded, err := dbIsDayMetricTableEmpty(ctx)
+	// last day stored in DB, zero if there is none
+	var lastDay time.Time
+	isEmpty, err := dbIsDayMetricTableEmpty(ctx)
 	if err != nil {
-		log.Printf("Hisotry Worker Error: dbIsDayMetricTableEmpty: %v", err)
+		log.Printf("History Worker Error: dbIsDayMetricTableEmpty: %v", err)
 		return
 	}
-
-	if fullDownloadNeeded {
-		log.Printf("History Worker: full download start")
-		snapshot, err := emd.DownloadFullHistoryDump(ctx, activeMarkets)
+	if !isEmpty {
+		lastDay, err = dbGetDayMetricsLastDate(ctx)
 		if err != nil {
-			log.Printf("History Worker Error: DownloadFullHistoryDump: %v", err)
-			return
-		}
-		defer snapshot.Close() // Important
-		log.Printf("History Worker: full download processing")
-
-		for _, date := range snapshot.Dates {
-			metrics, err := snapshot.GetHistoryDataForDay(ctx, date)
-			if err != nil {
-				log.Printf("History Worker Error: GetHistoryDataForDay: %v", err)
-				return
-			}
-
-			metrics = appendGlobalMetrics(metrics)
-			err = dbAddDayMetrics(ctx, date, metrics)
-			if err != nil {
-				log.Printf("History Worker Error: dbAddDayMetrics: %v", err)
-				return
-			}
-		}
-
-		log.Printf("History Worker: full download end")
-		err = snapshot.Close()
-		if err != nil {
-			log.Printf("History Worker Error: closing snapshot: %v", err)
+			log.Printf("History Worker Error: dbGetDayMetricsLastDate: %v", err)
 			return
 		}
 	}
-
-	lastDayMetricInDB, err := dbGetDayMetricsLastDate(ctx)
-	if err != nil {
-		log.Printf("History Worker Error: dbGetDayMetricsLastDate: %v", err)
-		return
-	}
-	// BUG: The current implementation was observed to fetch twice the starting
-	// date
-	expiration := getElevenFifteenTomorrow(lastDayMetricInDB)
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return
 		}
 
-		now := time.Now()
-		timeToWait := expiration.Sub(now)
+		nextDay := lastDay.UTC().AddDate(0, 0, 1)
+		timeToWait := time.Until(emd.HistoryAvailableAt(nextDay))
 		if timeToWait > 0 {
 			historyStatus.Set(1)
 			log.Print("History Worker: up to date")
@@ -240,32 +211,81 @@ func historyWorker(ctx context.Context) {
 		}
 		historyStatus.Set(0)
 
-		// here we assume that every market is up to date at 11:15 as stated at
-		// https://developers.eveonline.com/api-explorer#/operations/GetMarketsRegionIdHistory
-		log.Printf("History Worker: incremental download start")
-		activeMarkets, err := dbGetActiveMarkets(ctx)
-		if err != nil {
-			log.Printf("History Worker Error: dbGetActiveMarkets: %v", err)
-			continue
+		newLastDay, err := updateDayMetrics(ctx, nextDay)
+		if !newLastDay.IsZero() {
+			lastDay = newLastDay
 		}
-		date := getYesterday(now)
-		metrics, err := emd.DownloadIncrementalHistoryDump(ctx, activeMarkets, date)
 		if err != nil {
-			log.Printf("History Worker Error: DownloadIncrementalHistoryDump: %v", err)
-			continue
+			log.Printf("History Worker Error: %v", err)
+			sleepWithContext(ctx, HistoryRetryPeriod)
+		}
+	}
+}
+
+// updateDayMetrics downloads and stores every available day starting from
+// nextDay. It returns the last day stored, or a zero time if there is none.
+// When it fails, some days may already have been stored.
+func updateDayMetrics(ctx context.Context, nextDay time.Time) (time.Time, error) {
+	activeMarkets, err := dbGetActiveMarkets(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("dbGetActiveMarkets: %w", err)
+	}
+
+	lastAvailableDay := emd.LastAvailableHistoryDay(time.Now())
+
+	// Fast path: only one day is available
+	if nextDay.Equal(lastAvailableDay) {
+		log.Printf("History Worker: incremental download start")
+		metrics, err := emd.DownloadHistoryDumpFast(ctx, activeMarkets, nextDay)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("DownloadHistoryDumpFast: %w", err)
+		}
+		if len(metrics) == 0 {
+			// Storing it would mark the day as done and we would never get its
+			// data
+			return time.Time{}, fmt.Errorf("no data for %s", nextDay.Format(time.DateOnly))
+		}
+		err = dbAddDayMetrics(ctx, nextDay, appendGlobalMetrics(metrics))
+		if err != nil {
+			return time.Time{}, fmt.Errorf("dbAddDayMetrics: %w", err)
 		}
 		log.Printf("History Worker: incremental download end")
-
-		metrics = appendGlobalMetrics(metrics)
-		err = dbAddDayMetrics(ctx, date, metrics)
-		if err != nil {
-			log.Printf("History Worker Error: dbAddDayMetrics: %v", err)
-			continue
-		}
-
-		expiration = expiration.Add(24 * time.Hour)
-		log.Printf("DEBUG: expiration: %v", expiration)
+		return nextDay, nil
 	}
+
+	// Slow path: multiple days are available
+	log.Printf("History Worker: catch up download start")
+	snapshot, err := emd.DownloadHistoryDumpSlow(ctx, activeMarkets, nextDay, lastAvailableDay)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("DownloadHistoryDumpSlow: %w", err)
+	}
+	defer func() {
+		err := snapshot.Close()
+		if err != nil {
+			log.Printf("History Worker Error: closing snapshot: %v", err)
+		}
+	}()
+	if len(snapshot.Dates) == 0 {
+		return time.Time{}, fmt.Errorf("no data since %s", nextDay.Format(time.DateOnly))
+	}
+	log.Printf("History Worker: catch up download processing")
+
+	// Dates are stored from the oldest to the newest, so if we get interrupted
+	// the next catch up starts from where we stopped
+	var lastDay time.Time
+	for _, date := range snapshot.Dates {
+		metrics, err := snapshot.GetHistoryDataForDay(ctx, date)
+		if err != nil {
+			return lastDay, fmt.Errorf("GetHistoryDataForDay: %w", err)
+		}
+		err = dbAddDayMetrics(ctx, date, appendGlobalMetrics(metrics))
+		if err != nil {
+			return lastDay, fmt.Errorf("dbAddDayMetrics: %w", err)
+		}
+		lastDay = date
+	}
+	log.Printf("History Worker: catch up download end")
+	return lastDay, nil
 }
 
 func apiWorker(ctx context.Context, socketPath string) {
@@ -356,16 +376,6 @@ func victoriaMetricsWorker(ctx context.Context) {
 	if err != nil {
 		log.Printf("VictoriaMetrics Worker Error: %v", err)
 	}
-}
-
-func getElevenFifteenTomorrow(now time.Time) time.Time {
-	utc := now.UTC()
-	return time.Date(utc.Year(), utc.Month(), utc.Day()+1, 11, 15, 0, 0, utc.Location())
-}
-
-func getYesterday(now time.Time) time.Time {
-	utc := now.UTC()
-	return time.Date(utc.Year(), utc.Month(), utc.Day()-1, 0, 0, 0, 0, utc.Location())
 }
 
 func getHour(now time.Time) time.Time {

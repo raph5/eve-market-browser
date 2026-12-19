@@ -16,6 +16,9 @@ import (
 // we fetch all orders every OrderFetchingPeriod
 const OrderFetchingPeriod = 10 * time.Minute
 
+// time we wait before retrying after the history worker failed to update
+const HistoryRetryPeriod = 15 * time.Minute
+
 func main() {
 	// Init logger
 	log.SetFlags(log.LstdFlags)
@@ -51,6 +54,7 @@ func main() {
 	ctx = context.WithValue(ctx, "dbRead", dbRead)
 	ctx = context.WithValue(ctx, "dbWrite", dbWrite)
 	ctx = emd.EnableLogging(ctx)
+	ctx = emd.WithUserAgent(ctx, "evemarketbrowser.com")
 	exitCh := make(chan os.Signal, 1)
 	signal.Notify(exitCh, syscall.SIGINT, syscall.SIGTERM)
 
