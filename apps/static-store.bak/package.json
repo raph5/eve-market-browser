@@ -1,9 +1,0 @@
-{
-  "name": "static-store",
-  "version": "1.0.0",
-  "main": "index.js",
-  "type": "commonjs",
-  "dependencies": {
-    "async-csv": "^2.1.3"
-  }
-}
