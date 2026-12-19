@@ -69,6 +69,8 @@ Download the EVE static data. The website does not work without it.
 sudo -u emb EMB_STATIC_STORE=/opt/emb/data/static-store /opt/emb/static-store/build.sh
 ```
 
+This operation might take a few minutes.
+
 **6. Service**
 
 ```bash

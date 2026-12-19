@@ -44,8 +44,8 @@ for line in blueprint_file:
                         "quantity": p["quantity"],
                         "name": type_record[p["typeID"]],
                     },
-                    "blueprint": bp["blueprintTypeID"],
-                    "blueprintName": type_record[bp["blueprintTypeID"]],
+                    "blueprint": bp["_key"],
+                    "blueprintName": type_record[bp["_key"]],
                     "time": a["time"],
                     "materials": [
                         {
