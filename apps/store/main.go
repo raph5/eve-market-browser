@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -57,6 +58,9 @@ func main() {
 	ctx = emd.WithUserAgent(ctx, "evemarketbrowser.com")
 	exitCh := make(chan os.Signal, 1)
 	signal.Notify(exitCh, syscall.SIGINT, syscall.SIGTERM)
+
+	// Count the requests sent to the ESI
+	http.DefaultTransport = &esiMetricsTransport{http.DefaultTransport}
 
 	// Starting wrokers
 	orderDumpCh := make(chan orderDump, 4)
