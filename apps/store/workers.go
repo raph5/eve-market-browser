@@ -155,9 +155,9 @@ func tickMetricWorker(
 }
 
 func historyWorker(ctx context.Context) {
-  // NOTE: It's ok to read the active markets list only once at the startup of
-  // the worker because in practice, the store get's restarted every week. That
-  // mean activeMarkets is never that much outdated
+	// NOTE: It's ok to read the active markets list only once at the startup of
+	// the worker because in practice, the store get's restarted every week. That
+	// mean activeMarkets is never that much outdated
 	activeMarkets, err := dbGetActiveMarkets(ctx)
 	if err != nil {
 		log.Printf("Hisotry Worker Error: initial dbGetActiveMarkets: %v", err)
