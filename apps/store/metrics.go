@@ -71,6 +71,12 @@ func updateTickMeitrcMap(tickMetricMap map[market]metric, oldOrders []emd.Order,
 				tickMetricMap[market] = metric{price, volume}
 			}
 		} else if !ok && !isOrderExpired(&o, newOrdersTime) { // order complited
+			// NOTE: cancelled orders also end up here and are counted as completed.
+			// This can be a problem with buy orders that have a huge volume and
+			// an absurdly low price (e.g. 100M PLEX at 0.01 ISK): a single one is
+			// enough to make the average buy price collapse. If it happens too
+			// often, we could ignore the vanished buy orders whose price is below
+			// a tenth of the best buy price for the same type and region.
 			market := market{o.TypeId, o.LocationId, o.IsBuyOrder}
 
 			tickMetric, ok := tickMetricMap[market]
