@@ -3,7 +3,7 @@ Description=Victoria Metrics Server
 After=network-online.target
 
 [Service]
-User=raph
+User=emb
 Restart=on-failure
 CPUAccounting=1
 CPUWeight=20
@@ -11,9 +11,9 @@ CPUQuota=60%
 MemoryAccounting=1
 MemoryHigh=750M
 MemoryMax=1000M
-ExecStart=/etc/victoria/victoria \
-  --promscrape.config=/etc/victoria/prometheus.yml \
-  --storageDataPath=/etc/victoria/data \
+ExecStart=/opt/emb/victoriametrics/victoria-metrics-prod \
+  --promscrape.config=/opt/emb/victoriametrics/prometheus.yml \
+  --storageDataPath=/opt/emb/data/victoriametrics \
   --retentionPeriod=30d
 
 [Install]

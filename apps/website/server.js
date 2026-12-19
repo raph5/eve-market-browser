@@ -1,7 +1,11 @@
 /*
  * The production server code
+ *
+ * bundle.sh packs this file, the remix server build and all the dependencies in
+ * a single index.js that sits next to the client directory
  */
 
+import { fileURLToPath } from "node:url";
 import { createRequestHandler } from "@remix-run/express";
 import { installGlobals } from "@remix-run/node";
 import compression from "compression";
@@ -15,13 +19,15 @@ const remixHandler = createRequestHandler({
   mode: "production",
 });
 
+const clientDir = fileURLToPath(new URL("./client", import.meta.url));
+
 const app = express();
 app.use(compression());
 // http://expressjs.com/en/advanced/best-practice-security.html#at-a-minimum-disable-x-powered-by-header
 app.disable("x-powered-by");
 // everything else (like favicon.ico) is cached for an hour. You may want to be
 // more aggressive with this caching.
-app.use(express.static("build/client", { maxAge: "1h" }));
+app.use(express.static(clientDir, { maxAge: "1h" }));
 app.use(morgan(":date[web] :method :url :status :response-time ms"));
 
 // handle SSR requests

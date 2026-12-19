@@ -6,46 +6,16 @@ Available at http://evemarketbrowser.com/
 
 ## Install
 
-*Outdated instructions*
-
 **Dependencies:**  
-Node 20  
-Go 1.22
-
-**Configuration:**  
-Set emb_dir and node_bin variables in start.sh
-
-**Prometheus setup:**  
-Run install.sh in apps/prometheus
-
-**Systemd setup:**  
-Create a /etc/emb folder  
-Copy start.sh into /etc/emb/start.sh  
-Symlink emb.service into /etc/systemd/system  
-Enable emb service `systemctl enable emb`
-
-**Cron jobs:**
-Setup a cron jobs to restart emb.service
+Go 1.24, Bun and Zig on the build machine
 
 **Build:**  
-Build esi-store binary `go build`  
-Build remix app `npm run build`
+Run `./bundle.sh`. It writes `build/emb.tar.gz`, an archive with everything
+needed to run the application on a Debian 12 x86-64 server.
 
-**Start:**  
-`systemctl start emb`
+**Install:**  
+Follow [INSTALL.md](INSTALL.md), which is also in the archive.
 
-
-## TODO
-
-- Optimize page load
-- Document this installation procedure better
-- Add player owned private structures
-- Add filters
-
-## Ports
-
-node: 3000  
-grafana: 3001  
-prometheus: 2112  
-loki: 3100  
-promtial: 9080  
+**Update:**  
+Run `./update.sh user@host`. It builds the application, syncs it with `/opt/emb`
+on the server and restarts the service.

@@ -1,21 +1,14 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-# CONFIGURATION
-emb_dir=/home/raph/code/eve-market-browser
-node_bin=/home/raph/.nvm/versions/node/v22.2.0/bin/node
+# Application entrypoint. The paths are relative to the root of the bundle.
+cd "$(dirname "$0")" || exit 1
 
-
-export EMB_STATIC_STORE=$emb_dir/apps/website/static-store
+export EMB_STATIC_STORE=$PWD/data/static-store
 export NODE_ENV=production
 
-cd $emb_dir/apps/prometheus
-./prometheus --config.file=./prometheus.yml &>> $emb_dir/prometheus.log &
+./esi-store/esi-store -db data/esi-store.db &>> logs/esi-store.log &
+node website/index.js &>> logs/website.log &
 
-cd $emb_dir/apps/esi-store
-./esi-store &>> $emb_dir/esi-store.log &
-
-cd $emb_dir/apps/website
-$node_bin ./server.js &>> $emb_dir/remix.log &
-
+# If one process stops, stop the other one and let systemd restart everything
 wait -n
 kill $(jobs -p)

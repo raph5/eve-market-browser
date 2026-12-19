@@ -4,8 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User=raph
-ExecStart=/etc/emb/start.sh
+User=emb
+EnvironmentFile=/opt/emb/emb.env
+ExecStart=/opt/emb/start.sh
 Restart=always
 CPUAccounting=1
 CPUWeight=90

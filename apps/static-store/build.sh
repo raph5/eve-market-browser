@@ -9,6 +9,8 @@ set -euo pipefail
 
 out_dir=${EMB_STATIC_STORE:?EMB_STATIC_STORE must be set and non-empty}
 [[ -d "$out_dir" ]] || { echo "EMB_STATIC_STORE must be set to an existing directory" >&2; exit 1; }
+out_dir=$(cd "$out_dir" && pwd)
+cd "$(dirname "$0")"
 
 version_url=https://developers.eveonline.com/static-data/tranquility/latest.jsonl
 version_number=$(curl -s $version_url | jq .buildNumber)
