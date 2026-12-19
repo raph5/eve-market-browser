@@ -4,5 +4,5 @@ build
 .cache
 .env
 
-esi-cache/*
-!esi-cache/.gitkeep
+static-store/*
+!static-store/.gitkeep

@@ -25,10 +25,10 @@ Symlink emb.service into /etc/systemd/system
 Enable emb service `systemctl enable emb`
 
 **Cron jobs:**
-Setup a cron jobs to restart emb.service and clear the esi-cache
+Setup a cron jobs to restart emb.service
 
 **Build:**  
-Build go-store binary `go build`  
+Build esi-store binary `go build`  
 Build remix app `npm run build`
 
 **Start:**  

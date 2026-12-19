@@ -15,9 +15,9 @@ const fs = require("node:fs")
 const REGION_CACHE = 'regions.json'
 const MARKET_GROUP_CACHE = 'market-group.json'
 const TYPE_CACHE = 'types.json'
-const CACHE_DIR = process.env.ESI_CACHE
+const CACHE_DIR = process.env.EMB_STATIC_STORE
 if (typeof CACHE_DIR != "string" || CACHE_DIR.length == 0) {
-  throw "ESI_CACHE environnement variable not set"
+  throw "EMB_STATIC_STORE environnement variable not set"
 }
 
 console.log("downloading types, regions, and market groups...")

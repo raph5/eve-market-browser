@@ -151,8 +151,8 @@ class EsiStore {
   
 }
 
-if(process.env.ESI_CACHE == undefined) {
-  throw new Error("environnement variable ESI_CACHE is not defined")
+if(process.env.EMB_STATIC_STORE == undefined) {
+  throw new Error("environnement variable EMB_STATIC_STORE is not defined")
 }
 
-export const esiStore = new EsiStore(process.env.ESI_CACHE as string)
+export const esiStore = new EsiStore(process.env.EMB_STATIC_STORE as string)

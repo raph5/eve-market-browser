@@ -1,4 +1,4 @@
-module github.com/raph5/eve-market-browser/apps/store
+module github.com/raph5/eve-market-browser/apps/esi-store
 
 go 1.24.0
 

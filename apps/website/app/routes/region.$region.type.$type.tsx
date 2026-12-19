@@ -459,7 +459,7 @@ function MiniGraphTooltip() {
         illustrates how the metric has changed over the past week. When you
         hover over the chart, the displayed delta shows the difference between
         the metric's value at the beginning of the week and its value today.
-        See <a target="_blank" href="https://github.com/raph5/eve-market-browser/tree/main/apps/store">github</a> for
+        See <a target="_blank" href="https://github.com/raph5/eve-market-browser/tree/main/apps/esi-store">github</a> for
         implementation details.
       </div>
     </div>
