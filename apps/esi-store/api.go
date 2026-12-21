@@ -14,6 +14,11 @@ import (
 	emd "github.com/raph5/eve-market-dump"
 )
 
+// The number of completed market days of the preview week (6 in total) on
+// which a side must have been traded for the preview metrics to be served.
+// With 5, at most one point of a graph is filled in.
+const previewMinActiveDays = 5
+
 type previewMetric struct {
 	Date        uint64
 	BuyAverage  float64
@@ -251,8 +256,11 @@ func createPreviewMetricHandler(ctx context.Context) http.HandlerFunc {
 			}
 		}
 
-		sellOrderCount, buyOrderCount := getBuySellOrderTickCount(tickMetrics)
-		if sellOrderCount < 20 || buyOrderCount < 20 {
+		// Days without trades are filled with the previous day's price in the
+		// preview graphs, so a side traded on only a few days of the week shows
+		// a mostly fabricated line. Today is left out because it is partial.
+		sellActiveDays, buyActiveDays := getActiveDayCount(tickMetrics, today)
+		if sellActiveDays < previewMinActiveDays || buyActiveDays < previewMinActiveDays {
 			w.Header().Set("Content-Type", "application/json")
 			_, err = w.Write([]byte("[]"))
 			if err != nil {
@@ -541,17 +549,29 @@ func getDayComplition(marketDay time.Time, coveredUntil time.Time) float64 {
 	return min(max(complition, 0), 1)
 }
 
-func getBuySellOrderTickCount(
+// getActiveDayCount returns, for each side, on how many completed market days
+// (today excluded) at least one trade was observed.
+func getActiveDayCount(
 	tickMetrics []dbTickMetric,
-) (sellCount int, buyCount int) {
+	today time.Time,
+) (sellDays int, buyDays int) {
+	sell := make(map[time.Time]struct{})
+	buy := make(map[time.Time]struct{})
 	for _, t := range tickMetrics {
+		if t.Volume == 0 {
+			continue
+		}
+		day := getTodayMarketDay(time.Unix(int64(t.Time), 0))
+		if !day.Before(today) {
+			continue
+		}
 		if t.IsBuyOrder {
-			buyCount += 1
+			buy[day] = struct{}{}
 		} else {
-			sellCount += 1
+			sell[day] = struct{}{}
 		}
 	}
-	return sellCount, buyCount
+	return len(sell), len(buy)
 }
 
 func computeTradingVolume(tickMetrics []dbTickMetric) float64 {
