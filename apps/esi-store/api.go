@@ -582,7 +582,7 @@ func computeApiTickMetrics(tickMetrics []dbTickMetric) []apiTickMetric {
 	for _, t := range tickMetrics {
 		if tick.Time == t.Time && tick.IsBuyOrder == t.IsBuyOrder {
 			if t.Volume != 0 {
-				tick.Average = (tick.Average + t.Average) / float64(tick.Volume+t.Volume)
+				tick.Average = (tick.Average*float64(tick.Volume) + t.Average*float64(t.Volume)) / float64(tick.Volume+t.Volume)
 				tick.Volume += t.Volume
 			}
 		} else {
@@ -596,6 +596,9 @@ func computeApiTickMetrics(tickMetrics []dbTickMetric) []apiTickMetric {
 				IsBuyOrder: t.IsBuyOrder,
 			}
 		}
+	}
+	if tick.Time != 0 {
+		apiTickMetrics = append(apiTickMetrics, tick)
 	}
 
 	return apiTickMetrics
