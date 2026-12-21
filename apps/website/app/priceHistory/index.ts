@@ -47,8 +47,7 @@ export class Graph {
     // canvas size and style
     this.canvas.style.userSelect = "none"
     this.canvas.style.touchAction = "none"
-    this.canvas.width = this.container.offsetWidth
-    this.canvas.height = this.container.offsetHeight
+    this.handleResize()
     this._resize = this.handleResize.bind(this)
     window.addEventListener('resize', this._resize)
 
@@ -76,7 +75,7 @@ export class Graph {
       Math.min(Math.ceil(0.1 * this.canvas.offsetWidth), 80))
     this.context.endDay = this.context.history.length-1
     const [startPrice, endPrice] = getStartEndPrice(history, this.context.startDay, this.context.endDay)
-    this.context.startPrice = startPrice * 0.8
+    this.context.startPrice = startPrice - endPrice * 0.1
     this.context.endPrice = endPrice * 1.1
 
     // scene init
@@ -282,8 +281,12 @@ export class Graph {
   }
 
   private handleResize() {
-    this.canvas.width = this.container.offsetWidth
-    this.canvas.height = this.container.offsetHeight
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = this.container.offsetWidth * dpr;
+    this.canvas.height = this.container.offsetHeight * dpr;
+    this.canvas.style.width = `${this.container.offsetWidth}px`;
+    this.canvas.style.height = `${this.container.offsetHeight}px`;
+    this.canvasCtx.scale(dpr, dpr);
   }
 
 }

@@ -74,7 +74,7 @@ export function formatDate(date: Date) {
 
 export function getStartEndPrice(history: DayMetric[], startDay: number, endDay: number) {
   console.assert(startDay < endDay)
-  const margin = Math.floor(0.1 * (endDay - startDay))
+  const margin = Math.ceil(0.01 * (endDay - startDay))
   // return the margin-th lowest and highest prices as start and end prices
   let highest = []
   let lowest = []
