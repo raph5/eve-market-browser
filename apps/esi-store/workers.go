@@ -290,10 +290,11 @@ func updateDayMetrics(ctx context.Context, nextDay time.Time) (time.Time, error)
 
 func apiWorker(ctx context.Context, socketPath string) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/order", createOrderHandler(ctx))
-	mux.HandleFunc("/day-metric", createDayMetricHandler(ctx))
-	mux.HandleFunc("/preview-metric", createPreviewMetricHandler(ctx))
-	mux.HandleFunc("/volume", createVolumeHandler(ctx))
+	mux.HandleFunc("/order", apiOrderHandler)
+	mux.HandleFunc("/day-metric", apiDayMetricHandler)
+	mux.HandleFunc("/tick-metric", apiTickMetricHandler)
+	mux.HandleFunc("/preview-metric", apiPreviewMetricHandler)
+	mux.HandleFunc("/volume", apiVolumeHandler)
 
 	_, err := os.Stat(socketPath)
 	if err == nil {
@@ -314,6 +315,9 @@ func apiWorker(ctx context.Context, socketPath string) {
 	errCh := make(chan error)
 	server := http.Server{
 		Handler: mux,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
 	}
 
 	go func() {

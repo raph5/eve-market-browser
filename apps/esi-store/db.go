@@ -428,6 +428,76 @@ ORDER BY Time`
 	return tickMetric, nil
 }
 
+func dbGetTickMetricsForType(ctx context.Context, typeId uint64) ([]dbTickMetric, error) {
+	dbRead := ctx.Value("dbRead").(*sql.DB)
+	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	tickMetric := make([]dbTickMetric, 0, 512)
+
+	query := `SELECT Time, Average, Volume, IsBuyOrder FROM TickMetric
+WHERE TypeId = ?
+ORDER BY Time`
+	rows, err := dbRead.QueryContext(timeoutCtx, query, typeId)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var tick dbTickMetric
+		err := rows.Scan(&tick.Time, &tick.Average, &tick.Volume, &tick.IsBuyOrder)
+		if err != nil {
+			return nil, err
+		}
+		tickMetric = append(tickMetric, tick)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		return nil, err
+	}
+	return tickMetric, nil
+}
+
+func dbGetTickMetricsForTypeAndRegion(ctx context.Context, typeId uint64, regionId uint64) ([]dbTickMetric, error) {
+	dbRead := ctx.Value("dbRead").(*sql.DB)
+	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	tickMetric := make([]dbTickMetric, 0, 512)
+
+	query := `SELECT Time, Average, Volume, IsBuyOrder FROM TickMetric
+WHERE TypeId = ? AND (
+	LocationId IN (
+		SELECT Id FROM Location WHERE RegionId = ?
+	)
+	OR
+	LocationId IN (
+		` + getSqlNpcStationIdListForRegion(regionId) + `
+	)
+)
+ORDER BY Time`
+	rows, err := dbRead.QueryContext(timeoutCtx, query, typeId, regionId)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var tick dbTickMetric
+		err := rows.Scan(&tick.Time, &tick.Average, &tick.Volume, &tick.IsBuyOrder)
+		if err != nil {
+			return nil, err
+		}
+		tickMetric = append(tickMetric, tick)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		return nil, err
+	}
+	return tickMetric, nil
+}
+
 func dbGetOrdersForTypeAndRegion(ctx context.Context, typeId uint64, regionId uint64) ([]emd.Order, error) {
 	dbRead := ctx.Value("dbRead").(*sql.DB)
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)

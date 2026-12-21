@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -41,387 +42,431 @@ type apiDayMetric struct {
 	DonchianBottom float64 `json:"donchianBottom"`
 }
 
-func createVolumeHandler(ctx context.Context) http.HandlerFunc {
+type apiTickMetric struct {
+	Time       uint64  `json:"date"`
+	Average    float64 `json:"average"`
+	Volume     uint64  `json:"volume"`
+	IsBuyOrder bool    `json:"isBuyOrder"`
+}
 
-	return func(w http.ResponseWriter, r *http.Request) {
-		timeoutCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
+func apiVolumeHandler(w http.ResponseWriter, r *http.Request) {
+	timeoutCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
 
-		typeIds := make([]uint64, 0)
-		decoder := json.NewDecoder(r.Body)
-		err := decoder.Decode(&typeIds)
+	typeIds := make([]uint64, 0)
+	decoder := json.NewDecoder(r.Body)
+	err := decoder.Decode(&typeIds)
+	if err != nil {
+		http.Error(w, `Bad request: body is not a list of type ids`, 400)
+		return
+	}
+
+	volumeMap := make(map[uint64]float64)
+	lastMonth := getLastMonth(time.Now())
+	for _, typeId := range typeIds {
+		dayMetrics, err := dbGetDayMetricsForTypeStartingFromDate(timeoutCtx, typeId, lastMonth)
 		if err != nil {
-			http.Error(w, `Bad request: body is not a list of type ids`, 400)
-			return
-		}
-
-		volumeMap := make(map[uint64]float64)
-		lastMonth := getLastMonth(time.Now())
-		for _, typeId := range typeIds {
-			dayMetrics, err := dbGetDayMetricsForTypeStartingFromDate(timeoutCtx, typeId, lastMonth)
-			if err != nil {
-				log.Printf("Internal server error: dbGetDayMetricsForTypeStartingFromDate: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-			volumeMap[typeId] = computeVolume(dayMetrics)
-		}
-
-		marshaled, err := json.Marshal(volumeMap)
-		if err != nil {
-			log.Printf("Internal server error: json.Marshal: %v", err)
+			log.Printf("Internal server error: dbGetDayMetricsForTypeStartingFromDate: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, err = w.Write(marshaled)
+		volumeMap[typeId] = computeVolume(dayMetrics)
+	}
+
+	marshaled, err := json.Marshal(volumeMap)
+	if err != nil {
+		log.Printf("Internal server error: json.Marshal: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, err = w.Write(marshaled)
+	if err != nil {
+		log.Printf("Internal server error: w.Write: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+}
+
+func apiOrderHandler(w http.ResponseWriter, r *http.Request) {
+	timeoutCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	query := r.URL.Query()
+	typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "type" is invalid integer`, 400)
+		return
+	}
+	regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "region" is invalid integer`, 400)
+		return
+	}
+
+	var orders []emd.Order
+	if regionId == 0 || typeId == 44992 {
+		orders, err = dbGetOrdersForType(timeoutCtx, typeId)
 		if err != nil {
-			log.Printf("Internal server error: w.Write: %v", err)
+			log.Printf("Internal server error: dbGetOrdersForType: %v", err)
+			http.Error(w, "Internal server error", 500)
+			return
+		}
+	} else {
+		orders, err = dbGetOrdersForTypeAndRegion(timeoutCtx, typeId, regionId)
+		if err != nil {
+			log.Printf("Internal server error: dbGetOrdersForTypeAndRegion: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
 	}
-}
 
-func createOrderHandler(ctx context.Context) http.HandlerFunc {
-
-	return func(w http.ResponseWriter, r *http.Request) {
-		timeoutCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
-
-		query := r.URL.Query()
-		typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
-		if err != nil {
-			http.Error(w, `Bad request: param "type" is invalid integer`, 400)
-			return
+	locationIds := make([]uint64, 0, 182)
+	locationSystems := make([]uint64, 0, 182)
+	playerStructureIds := make([]uint64, 0, 128)
+	for i := range orders {
+		if !slices.Contains(locationIds, orders[i].LocationId) {
+			locationIds = append(locationIds, orders[i].LocationId)
+			locationSystems = append(locationSystems, orders[i].SystemId)
 		}
-		regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
-		if err != nil {
-			http.Error(w, `Bad request: param "region" is invalid integer`, 400)
-			return
+		if isPlayerStructure(orders[i].LocationId) && !slices.Contains(playerStructureIds, orders[i].LocationId) {
+			playerStructureIds = append(playerStructureIds, orders[i].LocationId)
 		}
+	}
 
-		var orders []emd.Order
-		if regionId == 0 || typeId == 44992 {
-			orders, err = dbGetOrdersForType(timeoutCtx, typeId)
-			if err != nil {
-				log.Printf("Internal server error: dbGetOrdersForType: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
+	playerStructureMap, err := dbGetLocationMapForIds(timeoutCtx, playerStructureIds)
+	if err != nil {
+		log.Printf("Internal server error: dbGetLocationMapForIds: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+
+	locationMap := make(map[uint64]emd.Location, len(locationIds))
+	for i := range locationIds {
+		if isPlayerStructure(locationIds[i]) {
+			playerStructure, playerStructureOk := playerStructureMap[locationIds[i]]
+			if playerStructureOk {
+				locationMap[locationIds[i]] = playerStructure
+			} else {
+				s, systemOk := systemMap[locationSystems[i]]
+				if !systemOk {
+					log.Printf("Unknown solar system %d, You should renew data/systems.csv", locationSystems[i])
+				}
+
+				locationMap[locationIds[i]] = emd.Location{
+					Id:       locationIds[i],
+					SystemId: s.id,
+					RegionId: s.regionId,
+					Security: s.security,
+					Name:     s.name + " - Unknown Player Structure",
+				}
 			}
 		} else {
-			orders, err = dbGetOrdersForTypeAndRegion(timeoutCtx, typeId, regionId)
-			if err != nil {
-				log.Printf("Internal server error: dbGetOrdersForTypeAndRegion: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-		}
-
-		locationIds := make([]uint64, 0, 182)
-		locationSystems := make([]uint64, 0, 182)
-		playerStructureIds := make([]uint64, 0, 128)
-		for i := range orders {
-			if !slices.Contains(locationIds, orders[i].LocationId) {
-				locationIds = append(locationIds, orders[i].LocationId)
-				locationSystems = append(locationSystems, orders[i].SystemId)
-			}
-			if isPlayerStructure(orders[i].LocationId) && !slices.Contains(playerStructureIds, orders[i].LocationId) {
-				playerStructureIds = append(playerStructureIds, orders[i].LocationId)
-			}
-		}
-
-		playerStructureMap, err := dbGetLocationMapForIds(timeoutCtx, playerStructureIds)
-		if err != nil {
-			log.Printf("Internal server error: dbGetLocationMapForIds: %v", err)
-			http.Error(w, "Internal server error", 500)
-			return
-		}
-
-		locationMap := make(map[uint64]emd.Location, len(locationIds))
-		for i := range locationIds {
-			if isPlayerStructure(locationIds[i]) {
-				playerStructure, playerStructureOk := playerStructureMap[locationIds[i]]
-				if playerStructureOk {
-					locationMap[locationIds[i]] = playerStructure
-				} else {
-					s, systemOk := systemMap[locationSystems[i]]
-					if !systemOk {
-						log.Printf("Unknown solar system %d, You should renew data/systems.csv", locationSystems[i])
-					}
-
-					locationMap[locationIds[i]] = emd.Location{
-						Id:       locationIds[i],
-						SystemId: s.id,
-						RegionId: s.regionId,
-						Security: s.security,
-						Name:     s.name + " - Unknown Player Structure",
-					}
+			npcStation, npcStationOk := stationMap[locationIds[i]]
+			if npcStationOk {
+				locationMap[locationIds[i]] = emd.Location{
+					Id:       npcStation.id,
+					SystemId: npcStation.systemId,
+					RegionId: npcStation.regionId,
+					Security: npcStation.security,
+					Name:     npcStation.name,
 				}
 			} else {
-				npcStation, npcStationOk := stationMap[locationIds[i]]
-				if npcStationOk {
-					locationMap[locationIds[i]] = emd.Location{
-						Id:       npcStation.id,
-						SystemId: npcStation.systemId,
-						RegionId: npcStation.regionId,
-						Security: npcStation.security,
-						Name:     npcStation.name,
-					}
-				} else {
-					s, systemOk := systemMap[locationSystems[i]]
-					if !systemOk {
-						log.Printf("Unknown solar system %d, You should renew data/systems.csv", locationSystems[i])
-					}
+				s, systemOk := systemMap[locationSystems[i]]
+				if !systemOk {
+					log.Printf("Unknown solar system %d, You should renew data/systems.csv", locationSystems[i])
+				}
 
-					locationMap[locationIds[i]] = emd.Location{
-						Id:       locationIds[i],
-						SystemId: s.id,
-						RegionId: s.regionId,
-						Security: s.security,
-						Name:     s.name + " - Unknown NPC Station",
-					}
+				locationMap[locationIds[i]] = emd.Location{
+					Id:       locationIds[i],
+					SystemId: s.id,
+					RegionId: s.regionId,
+					Security: s.security,
+					Name:     s.name + " - Unknown NPC Station",
 				}
 			}
 		}
+	}
 
-		validity, err := dbGetTimeRecord(timeoutCtx, "OrdersValidity")
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			log.Printf("Internal server error: dbGetTimeRecord: %v", err)
-			http.Error(w, "Internal server error", 500)
-			return
-		}
+	validity, err := dbGetTimeRecord(timeoutCtx, "OrdersValidity")
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("Internal server error: dbGetTimeRecord: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
 
-		marshaled, err := json.Marshal(map[string]any{
-			"validity": validity.Unix(), // time at which we started to fetch the current order set
-			"order":    orders,
-			"location": locationMap,
-		})
+	marshaled, err := json.Marshal(map[string]any{
+		"validity": validity.Unix(), // time at which we started to fetch the current order set
+		"order":    orders,
+		"location": locationMap,
+	})
+	if err != nil {
+		log.Printf("Internal server error: json.Marshal: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, err = w.Write(marshaled)
+	if err != nil {
+		log.Printf("Internal server error: w.Write: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+}
+
+func apiPreviewMetricHandler(w http.ResponseWriter, r *http.Request) {
+	timeoutCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	query := r.URL.Query()
+	typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "type" is invalid integer`, 400)
+		return
+	}
+	regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "region" is invalid integer`, 400)
+		return
+	}
+
+	now := time.Now().UTC()
+	// if we are between 11 and 15 pm it makes not much sens to display todays volume and prices
+	if now.Hour() >= 11 && now.Hour() < 15 {
+		now = time.Date(now.Year(), now.Month(), now.Day(), 10, 59, 0, 0, time.UTC)
+	}
+
+	today := getTodayMarketDay(now)
+	lastWeek := getLastWeek(today).AddDate(0, 0, 1)
+	lastWeekAtEleven := lastWeek.Add(11 * time.Hour)
+	var tickMetrics []dbTickMetric
+	if typeId == 44992 || regionId == 0 {
+		tickMetrics, err = dbGetTickMetricsForTypeStartingFromDate(timeoutCtx, typeId, lastWeekAtEleven)
 		if err != nil {
-			log.Printf("Internal server error: json.Marshal: %v", err)
+			log.Printf("Internal server error: dbGetTickMetricsForTypeStartingFromDate: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
+	} else {
+		tickMetrics, err = dbGetTickMetricsForTypeAndRegionStartingFromDate(timeoutCtx, typeId, regionId, lastWeekAtEleven)
+		if err != nil {
+			log.Printf("Internal server error: dbGetTickMetricsForTypeAndRegionStartingFromDate: %v", err)
+			http.Error(w, "Internal server error", 500)
+			return
+		}
+	}
+
+	// Days without trades are filled with the previous day's price in the
+	// preview graphs, so a side traded on only a few days of the week shows
+	// a mostly fabricated line. Today is left out because it is partial.
+	sellActiveDays, buyActiveDays := getActiveDayCount(tickMetrics, today)
+	if sellActiveDays < previewMinActiveDays || buyActiveDays < previewMinActiveDays {
 		w.Header().Set("Content-Type", "application/json")
-		_, err = w.Write(marshaled)
+		_, err = w.Write([]byte("[]"))
 		if err != nil {
 			log.Printf("Internal server error: w.Write: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
+		return
 	}
-}
 
-func createPreviewMetricHandler(ctx context.Context) http.HandlerFunc {
+	previewMetrics := make([]previewMetric, 0, 7)
+	tickMetricsOfLastWeek := getTickMetricsForDate(tickMetrics, lastWeek)
+	tradingVolume := computeTradingVolume(tickMetricsOfLastWeek)
+	buyVolume, sellVolume, buyPrice, sellPrice := computeBuySellVolumeAndBuySellPrice(tickMetricsOfLastWeek)
+	previewMetrics = append(previewMetrics, previewMetric{
+		Date:        uint64(lastWeek.Unix()),
+		BuyVolume:   buyVolume,
+		SellVolume:  sellVolume,
+		BuyAverage:  buyPrice,
+		SellAverage: sellPrice,
+		TradeVolume: tradingVolume,
+	})
 
-	return func(w http.ResponseWriter, r *http.Request) {
-		timeoutCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
+	for d := lastWeek.AddDate(0, 0, 1); d.Before(today); d = d.AddDate(0, 0, 1) {
+		tickMetricsOfTheDay := getTickMetricsForDate(tickMetrics, d)
 
-		query := r.URL.Query()
-		typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
-		if err != nil {
-			http.Error(w, `Bad request: param "type" is invalid integer`, 400)
-			return
-		}
-		regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
-		if err != nil {
-			http.Error(w, `Bad request: param "region" is invalid integer`, 400)
-			return
-		}
-
-		now := time.Now().UTC()
-		// if we are between 11 and 15 pm it makes not much sens to display todays volume and prices
-		if now.Hour() >= 11 && now.Hour() < 15 {
-			now = time.Date(now.Year(), now.Month(), now.Day(), 10, 59, 0, 0, time.UTC)
-		}
-
-		today := getTodayMarketDay(now)
-		lastWeek := getLastWeek(today).AddDate(0, 0, 1)
-		lastWeekAtEleven := lastWeek.Add(11 * time.Hour)
-		var tickMetrics []dbTickMetric
-		if typeId == 44992 || regionId == 0 {
-			tickMetrics, err = dbGetTickMetricsForTypeStartingFromDate(timeoutCtx, typeId, lastWeekAtEleven)
-			if err != nil {
-				log.Printf("Internal server error: dbGetTickMetricsForTypeStartingFromDate: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-		} else {
-			tickMetrics, err = dbGetTickMetricsForTypeAndRegionStartingFromDate(timeoutCtx, typeId, regionId, lastWeekAtEleven)
-			if err != nil {
-				log.Printf("Internal server error: dbGetTickMetricsForTypeAndRegionStartingFromDate: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-		}
-
-		// Days without trades are filled with the previous day's price in the
-		// preview graphs, so a side traded on only a few days of the week shows
-		// a mostly fabricated line. Today is left out because it is partial.
-		sellActiveDays, buyActiveDays := getActiveDayCount(tickMetrics, today)
-		if sellActiveDays < previewMinActiveDays || buyActiveDays < previewMinActiveDays {
-			w.Header().Set("Content-Type", "application/json")
-			_, err = w.Write([]byte("[]"))
-			if err != nil {
-				log.Printf("Internal server error: w.Write: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-			return
-		}
-
-		previewMetrics := make([]previewMetric, 0, 7)
-		tickMetricsOfLastWeek := getTickMetricsForDate(tickMetrics, lastWeek)
-		tradingVolume := computeTradingVolume(tickMetricsOfLastWeek)
-		buyVolume, sellVolume, buyPrice, sellPrice := computeBuySellVolumeAndBuySellPrice(tickMetricsOfLastWeek)
+		tradingVolume := computeTradingVolume(tickMetricsOfTheDay)
+		buyVolume, sellVolume, buyPrice, sellPrice := computeBuySellVolumeAndBuySellPrice(tickMetricsOfTheDay)
 		previewMetrics = append(previewMetrics, previewMetric{
-			Date:        uint64(lastWeek.Unix()),
+			Date:        uint64(d.Unix()),
 			BuyVolume:   buyVolume,
 			SellVolume:  sellVolume,
 			BuyAverage:  buyPrice,
 			SellAverage: sellPrice,
 			TradeVolume: tradingVolume,
 		})
+	}
 
-		for d := lastWeek.AddDate(0, 0, 1); d.Before(today); d = d.AddDate(0, 0, 1) {
-			tickMetricsOfTheDay := getTickMetricsForDate(tickMetrics, d)
+	// Tick metrics are only written to the db once their hour is over, so
+	// today's ticks cover the day up to the last flush, not up to now.
+	coveredUntil := getHour(now)
+	tickValidity, err := dbGetTimeRecord(timeoutCtx, "TickMetricValidity")
+	if err == nil {
+		coveredUntil = tickValidity
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("Internal server error: dbGetTimeRecord: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+	if coveredUntil.After(now) {
+		coveredUntil = now
+	}
+	todayComplition := getDayComplition(today, coveredUntil)
+	tickMetricsOfToday := getTickMetricsForDate(tickMetrics, today)
+	tradingVolume = computeTradingVolume(tickMetricsOfToday)
+	buyVolume, sellVolume, buyPrice, sellPrice = computeBuySellVolumeAndBuySellPrice(tickMetricsOfToday)
+	if todayComplition > 0 {
+		buyVolume = uint64(float64(buyVolume) / todayComplition)
+		sellVolume = uint64(float64(sellVolume) / todayComplition)
+		tradingVolume = tradingVolume / todayComplition
+	}
+	previewMetrics = append(previewMetrics, previewMetric{
+		Date:        uint64(today.Unix()),
+		BuyVolume:   buyVolume,
+		SellVolume:  sellVolume,
+		BuyAverage:  buyPrice,
+		SellAverage: sellPrice,
+		TradeVolume: tradingVolume,
+	})
 
-			tradingVolume := computeTradingVolume(tickMetricsOfTheDay)
-			buyVolume, sellVolume, buyPrice, sellPrice := computeBuySellVolumeAndBuySellPrice(tickMetricsOfTheDay)
-			previewMetrics = append(previewMetrics, previewMetric{
-				Date:        uint64(d.Unix()),
-				BuyVolume:   buyVolume,
-				SellVolume:  sellVolume,
-				BuyAverage:  buyPrice,
-				SellAverage: sellPrice,
-				TradeVolume: tradingVolume,
-			})
+	// Fill out days with a zero buy average
+	{
+		firstAverage, firstAverageIdx := getFirstBuyAverageOfPreviewMetricsWeek(previewMetrics)
+		for i := 0; i < firstAverageIdx; i++ {
+			previewMetrics[i].BuyAverage = firstAverage
 		}
+		for i := firstAverageIdx + 1; i < len(previewMetrics); i++ {
+			if previewMetrics[i].BuyAverage == 0 {
+				previewMetrics[i].BuyAverage = previewMetrics[i-1].BuyAverage
+			}
+		}
+	}
 
-		// Tick metrics are only written to the db once their hour is over, so
-		// today's ticks cover the day up to the last flush, not up to now.
-		coveredUntil := getHour(now)
-		tickValidity, err := dbGetTimeRecord(timeoutCtx, "TickMetricValidity")
-		if err == nil {
-			coveredUntil = tickValidity
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			log.Printf("Internal server error: dbGetTimeRecord: %v", err)
+	// Fill out days with a zero sell average
+	{
+		firstAverage, firstAverageIdx := getFirstSellAverageOfPreviewMetricsWeek(previewMetrics)
+		for i := 0; i < firstAverageIdx; i++ {
+			previewMetrics[i].SellAverage = firstAverage
+		}
+		for i := firstAverageIdx + 1; i < len(previewMetrics); i++ {
+			if previewMetrics[i].SellAverage == 0 {
+				previewMetrics[i].SellAverage = previewMetrics[i-1].SellAverage
+			}
+		}
+	}
+
+	marshaled, err := json.Marshal(previewMetrics)
+	if err != nil {
+		log.Printf("Internal server error: json.Marshal: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, err = w.Write(marshaled)
+	if err != nil {
+		log.Printf("Internal server error: w.Write: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+}
+
+func apiDayMetricHandler(w http.ResponseWriter, r *http.Request) {
+	timeoutCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	query := r.URL.Query()
+	typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "type" is invalid integer`, 400)
+		return
+	}
+	regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "region" is invalid integer`, 400)
+		return
+	}
+
+	var dayMetrics []dbDayMetric
+	if typeId == 44992 {
+		dayMetrics, err = dbGetDayMetricsForTypeAndRegion(timeoutCtx, typeId, 0)
+		if err != nil {
+			log.Printf("Internal server error: dbGetDayMetricsForType: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
-		if coveredUntil.After(now) {
-			coveredUntil = now
-		}
-		todayComplition := getDayComplition(today, coveredUntil)
-		tickMetricsOfToday := getTickMetricsForDate(tickMetrics, today)
-		tradingVolume = computeTradingVolume(tickMetricsOfToday)
-		buyVolume, sellVolume, buyPrice, sellPrice = computeBuySellVolumeAndBuySellPrice(tickMetricsOfToday)
-		if todayComplition > 0 {
-			buyVolume = uint64(float64(buyVolume) / todayComplition)
-			sellVolume = uint64(float64(sellVolume) / todayComplition)
-			tradingVolume = tradingVolume / todayComplition
-		}
-		previewMetrics = append(previewMetrics, previewMetric{
-			Date:        uint64(today.Unix()),
-			BuyVolume:   buyVolume,
-			SellVolume:  sellVolume,
-			BuyAverage:  buyPrice,
-			SellAverage: sellPrice,
-			TradeVolume: tradingVolume,
-		})
-
-		// Fill out days with a zero buy average
-		{
-			firstAverage, firstAverageIdx := getFirstBuyAverageOfPreviewMetricsWeek(previewMetrics)
-			for i := 0; i < firstAverageIdx; i++ {
-				previewMetrics[i].BuyAverage = firstAverage
-			}
-			for i := firstAverageIdx + 1; i < len(previewMetrics); i++ {
-				if previewMetrics[i].BuyAverage == 0 {
-					previewMetrics[i].BuyAverage = previewMetrics[i-1].BuyAverage
-				}
-			}
-		}
-
-		// Fill out days with a zero sell average
-		{
-			firstAverage, firstAverageIdx := getFirstSellAverageOfPreviewMetricsWeek(previewMetrics)
-			for i := 0; i < firstAverageIdx; i++ {
-				previewMetrics[i].SellAverage = firstAverage
-			}
-			for i := firstAverageIdx + 1; i < len(previewMetrics); i++ {
-				if previewMetrics[i].SellAverage == 0 {
-					previewMetrics[i].SellAverage = previewMetrics[i-1].SellAverage
-				}
-			}
-		}
-
-		marshaled, err := json.Marshal(previewMetrics)
+	} else {
+		dayMetrics, err = dbGetDayMetricsForTypeAndRegion(timeoutCtx, typeId, regionId)
 		if err != nil {
-			log.Printf("Internal server error: json.Marshal: %v", err)
-			http.Error(w, "Internal server error", 500)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, err = w.Write(marshaled)
-		if err != nil {
-			log.Printf("Internal server error: w.Write: %v", err)
+			log.Printf("Internal server error: dbGetDayMetricsForTypeAndRegion: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
 	}
+	apiDayMetrics := computeApiDayMetrics(dayMetrics)
+
+	marshaled, err := json.Marshal(apiDayMetrics)
+	if err != nil {
+		log.Printf("Internal server error: json.Marshal: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, err = w.Write(marshaled)
+	if err != nil {
+		log.Printf("Internal server error: w.Write: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
 }
 
-func createDayMetricHandler(ctx context.Context) http.HandlerFunc {
+func apiTickMetricHandler(w http.ResponseWriter, r *http.Request) {
+	timeoutCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
 
-	return func(w http.ResponseWriter, r *http.Request) {
-		timeoutCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
+	query := r.URL.Query()
+	typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "type" is invalid integer`, 400)
+		return
+	}
+	regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
+	if err != nil {
+		http.Error(w, `Bad request: param "region" is invalid integer`, 400)
+		return
+	}
 
-		query := r.URL.Query()
-		typeId, err := strconv.ParseUint(query.Get("type"), 10, 64)
+	var tickMetrics []dbTickMetric
+	if typeId == 44992 || regionId == 0 {
+		tickMetrics, err = dbGetTickMetricsForType(timeoutCtx, typeId)
 		if err != nil {
-			http.Error(w, `Bad request: param "type" is invalid integer`, 400)
-			return
-		}
-		regionId, err := strconv.ParseUint(query.Get("region"), 10, 64)
-		if err != nil {
-			http.Error(w, `Bad request: param "region" is invalid integer`, 400)
-			return
-		}
-
-		var dayMetrics []dbDayMetric
-		if typeId == 44992 {
-			dayMetrics, err = dbGetDayMetricsForTypeAndRegion(timeoutCtx, typeId, 0)
-			if err != nil {
-				log.Printf("Internal server error: dbGetDayMetricsForType: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-		} else {
-			dayMetrics, err = dbGetDayMetricsForTypeAndRegion(timeoutCtx, typeId, regionId)
-			if err != nil {
-				log.Printf("Internal server error: dbGetDayMetricsForTypeAndRegion: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-		}
-		apiDayMetrics := computeApiDayMetrics(dayMetrics)
-
-		marshaled, err := json.Marshal(apiDayMetrics)
-		if err != nil {
-			log.Printf("Internal server error: json.Marshal: %v", err)
+			log.Printf("Internal server error: dbGetDayMetricsForType: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, err = w.Write(marshaled)
+	} else {
+		tickMetrics, err = dbGetTickMetricsForTypeAndRegion(timeoutCtx, typeId, regionId)
 		if err != nil {
-			log.Printf("Internal server error: w.Write: %v", err)
+			log.Printf("Internal server error: dbGetDayMetricsForTypeAndRegion: %v", err)
 			http.Error(w, "Internal server error", 500)
 			return
 		}
+	}
+	apiTickMetrics := computeApiTickMetrics(tickMetrics)
+
+	marshaled, err := json.Marshal(apiTickMetrics)
+	if err != nil {
+		log.Printf("Internal server error: json.Marshal: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, err = w.Write(marshaled)
+	if err != nil {
+		log.Printf("Internal server error: w.Write: %v", err)
+		http.Error(w, "Internal server error", 500)
+		return
 	}
 }
 
@@ -524,6 +569,36 @@ func computeApiDayMetrics(dayMetrics []dbDayMetric) []apiDayMetric {
 	}
 
 	return apiDayMetrics
+}
+
+func computeApiTickMetrics(tickMetrics []dbTickMetric) []apiTickMetric {
+	apiTickMetrics := make([]apiTickMetric, 0, len(tickMetrics))
+
+	slices.SortFunc(tickMetrics, func(a, b dbTickMetric) int {
+		return cmp.Or(cmp.Compare(a.Time, b.Time), cmpCompareBool(a.IsBuyOrder, b.IsBuyOrder))
+	})
+
+	tick := apiTickMetric{}
+	for _, t := range tickMetrics {
+		if tick.Time == t.Time && tick.IsBuyOrder == t.IsBuyOrder {
+			if t.Volume != 0 {
+				tick.Average = (tick.Average + t.Average) / float64(tick.Volume+t.Volume)
+				tick.Volume += t.Volume
+			}
+		} else {
+			if tick.Time != 0 {
+				apiTickMetrics = append(apiTickMetrics, tick)
+			}
+			tick = apiTickMetric{
+				Time:       t.Time,
+				Average:    t.Average,
+				Volume:     t.Volume,
+				IsBuyOrder: t.IsBuyOrder,
+			}
+		}
+	}
+
+	return apiTickMetrics
 }
 
 func getTickMetricsForDate(tickMetrics []dbTickMetric, date time.Time) []dbTickMetric {
@@ -658,4 +733,14 @@ func getToday(now time.Time) time.Time {
 func getTodayMarketDay(now time.Time) time.Time {
 	utc := now.UTC().Add(-11 * time.Hour)
 	return time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func cmpCompareBool(a, b bool) int {
+  if !a && b {
+    return -1
+  } else if a && !b {
+    return 1
+  } else {
+    return 0
+  }
 }
