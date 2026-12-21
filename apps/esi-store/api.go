@@ -323,47 +323,29 @@ func createPreviewMetricHandler(ctx context.Context) http.HandlerFunc {
 			TradeVolume: tradingVolume,
 		})
 
-		// remove zeros
-		if previewMetrics[0].BuyAverage == 0 {
-			firstBuyAverage := float64(0)
-			firstBuyAverageIdx := -1
-			for i := range previewMetrics {
-				if previewMetrics[i].BuyAverage > 0 {
-					firstBuyAverage = previewMetrics[i].BuyAverage
-					firstBuyAverageIdx = i
-					break
+		// Fill out days with a zero buy average
+		{
+			firstAverage, firstAverageIdx := getFirstBuyAverageOfPreviewMetricsWeek(previewMetrics)
+			for i := 0; i < firstAverageIdx; i++ {
+				previewMetrics[i].BuyAverage = firstAverage
+			}
+			for i := firstAverageIdx + 1; i < len(previewMetrics); i++ {
+				if previewMetrics[i].BuyAverage == 0 {
+					previewMetrics[i].BuyAverage = previewMetrics[i-1].BuyAverage
 				}
 			}
-			if firstBuyAverageIdx == -1 {
-				log.Printf("Assertion failed: firstBuyAverageIdx should be positive be cause of the check at line 253")
-			}
-			for i := range firstBuyAverageIdx {
-				previewMetrics[i].BuyAverage = firstBuyAverage
-			}
 		}
-		if previewMetrics[0].SellAverage == 0 {
-			firstSellAverage := float64(0)
-			firstSellAverageIdx := -1
-			for i := range previewMetrics {
-				if previewMetrics[i].SellAverage > 0 {
-					firstSellAverage = previewMetrics[i].SellAverage
-					firstSellAverageIdx = i
-					break
+
+		// Fill out days with a zero sell average
+		{
+			firstAverage, firstAverageIdx := getFirstSellAverageOfPreviewMetricsWeek(previewMetrics)
+			for i := 0; i < firstAverageIdx; i++ {
+				previewMetrics[i].SellAverage = firstAverage
+			}
+			for i := firstAverageIdx + 1; i < len(previewMetrics); i++ {
+				if previewMetrics[i].SellAverage == 0 {
+					previewMetrics[i].SellAverage = previewMetrics[i-1].SellAverage
 				}
-			}
-			if firstSellAverageIdx == -1 {
-				log.Printf("Assertion failed: firstSellAverageIdx should be positive be cause of the check at line 253")
-			}
-			for i := range firstSellAverageIdx {
-				previewMetrics[i].SellAverage = firstSellAverage
-			}
-		}
-		for i := 1; i < len(previewMetrics); i++ {
-			if previewMetrics[i].BuyAverage == 0 {
-				previewMetrics[i].BuyAverage = previewMetrics[i-1].BuyAverage
-			}
-			if previewMetrics[i].SellAverage == 0 {
-				previewMetrics[i].SellAverage = previewMetrics[i-1].SellAverage
 			}
 		}
 
@@ -605,6 +587,32 @@ func computeVolume(dayMetrics []dbDayMetric) float64 {
 		volume += float64(d.Volume) * d.Average
 	}
 	return volume
+}
+
+func getFirstBuyAverageOfPreviewMetricsWeek(metrics []previewMetric) (average float64, index int) {
+	average = 0
+	index = 0
+	for i := range metrics {
+		if metrics[i].BuyAverage > 0 {
+			average = metrics[i].BuyAverage
+			index = i
+			break
+		}
+	}
+	return average, index
+}
+
+func getFirstSellAverageOfPreviewMetricsWeek(metrics []previewMetric) (average float64, index int) {
+	average = 0
+	index = 0
+	for i := range metrics {
+		if metrics[i].SellAverage > 0 {
+			average = metrics[i].SellAverage
+			index = i
+			break
+		}
+	}
+	return average, index
 }
 
 func isPlayerStructure(id uint64) bool {
