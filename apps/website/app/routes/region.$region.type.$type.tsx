@@ -563,16 +563,16 @@ function formatPrice(price: number) {
 }
 
 function formatVolume(price: number) {
-  if(price < 1e5) {
+  if(price < 1e4) {
     return price.toFixed(0)
   }
-  if(price < 1e8) {
+  if(price < 1e7) {
     return (price / 1e3).toFixed(0) + 'k'
   }
-  if(price < 1e11) {
+  if(price < 1e10) {
     return (price / 1e6).toFixed(0) + 'M'
   }
-  if(price < 1e14) {
+  if(price < 1e13) {
     return (price / 1e9).toFixed(0) + 'B'
   }
   return (price / 1e12).toFixed(0) + 'T'
